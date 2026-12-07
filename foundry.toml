@@ -1,0 +1,24 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+# Compiler settings match the vendored ML-DSA-44 verifier (src/mldsa/), whose
+# gas figures and code size depend on them.
+solc_version = "0.8.30"
+evm_version = "osaka"
+via_ir = true
+optimizer = true
+optimizer_runs = 10000
+# Tests read the committed fixtures (see test/fixtures/generate.py).
+fs_permissions = [
+    { access = "read", path = "./helpers" },
+    { access = "read", path = "./test/fixtures" },
+]
+
+[fmt]
+line_length = 140
+# Vendored code keeps its upstream formatting, to keep diffs against upstream small.
+ignore = ["lib/*", "src/mldsa/*", "src/base/SignatureValidator.sol", "src/libraries/ERC1271.sol", "src/libraries/WebAuthn.sol"]
+
+[lint]
+ignore = ["src/mldsa/*.sol"]

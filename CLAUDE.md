@@ -1,0 +1,40 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+Post-Quantum Passkeys: an ERC-1271 WebAuthn signer for passkeys that sign with **ML-DSA-44** (FIPS 204) instead of P-256. It is the Safe passkey module (`../../safe-fndn/safe-modules/modules/passkey`) with the P-256 check swapped for the Fireblocks EVM ML-DSA-44 verifier (`../../fireblocks-labs/evm-ml-dsa-verifier`). The spec is [draft-vitap-ml-dsa-webauthn-04](https://datatracker.ietf.org/doc/draft-vitap-ml-dsa-webauthn/04/). The README explains the design, `prepare.py`, and the trust assumption on prepared keys.
+
+## Rules
+
+- **Simplest possible implementation.** Don't add features or optimizations without being asked.
+- **Vendor all Solidity code**, including `forge-std` in `lib/`. No submodules, no npm, no remappings into the upstream repos.
+- **Foundry only.** The upstream passkey module uses Hardhat; don't bring that tooling over.
+- **Stay close to upstream.** `src/base/SignatureValidator.sol` and `src/libraries/ERC1271.sol` are verbatim. `src/libraries/WebAuthn.sol` differs from upstream only in the P-256 → ML-DSA swap. `src/mldsa/`, `helpers/f1600_170.hex` and `prepare/` are verbatim Fireblocks code. Keep diffs minimal; check them with `diff ../../safe-fndn/safe-modules/modules/passkey/contracts/libraries/WebAuthn.sol src/libraries/WebAuthn.sol`. These files are excluded from `forge fmt` (see `foundry.toml`) so that formatting doesn't inflate the diff.
+- **One `WebAuthnSigner` per public key.** Don't introduce upstream's Proxy + Singleton + Factory pattern, even though deploying per key costs a lot of gas.
+
+## Architecture
+
+- `WebAuthnSigner` (ERC-1271, one per passkey) has two immutables: the shared `IMLDSAVerifier` and the address of a data contract holding the **prepared public key**. The constructor deploys the 20,545-byte `prepare.py` output as raw contract code, using the same 14-byte init stub as upstream's `DeployBase.deployDataContract`.
+- `WebAuthn.verifySignature` decodes `abi.encode(bytes authenticatorData, string clientDataFields, bytes signature)`, rebuilds `clientDataJSON` with the ERC-1271 hash as the challenge, checks the UV flag, and passes `authenticatorData || sha256(clientDataJSON)` **unhashed** to `MLDSA.verifySignature`. The verifier is pure ML-DSA with an empty context string.
+- `MLDSA.verifySignature` (replacing upstream's `P256.sol`) does a `staticcall` to `MLDSA44Verifier.verify(pkBlob, message, sig)` and treats a revert as invalid.
+- `MLDSA44Verifier` is shared, one per chain. Its constructor takes the address of the Keccak-f[1600] helper, which is raw runtime code deployed from `helpers/f1600_170.hex`. The verifier pins the helper by code hash, so the helper's bytes must never change. `deployMLDSA44Verifier` in `script/Deploy.s.sol` deploys both, and the tests use it.
+- The verifier cannot check on-chain that a prepared key was derived from a genuine, non-degenerate public key; see upstream `docs/SAFETY.md` §3. `WebAuthnSigner` checks only the size and the leading `0x00` byte.
+
+## Build configuration
+
+`foundry.toml` uses upstream's verifier settings: `solc 0.8.30`, `evm_version = "osaka"`, `via_ir = true`, `optimizer_runs = 10000`. Changing them changes the verifier's gas use, and its runtime is 24,252 bytes, just under the EIP-170 limit. The tests need no `ffi`. They read `test/fixtures/webauthn.json` and `helpers/f1600_170.hex` through `fs_permissions`.
+
+## Commands
+
+```bash
+forge build
+forge test
+forge test --mt <testName> -vv              # single test (-vv shows console2 gas logs)
+forge fmt                                   # forge fmt --check to verify
+python3 test/fixtures/generate.py > test/fixtures/webauthn.json   # regenerate fixture (needs OpenSSL >= 3.5)
+python3 prepare/prepare.py < pk.hex > prepared.hex                # 1312-byte pk -> 20,545-byte prepared key
+```
+
+The fixture generator derives a key from a fixed seed with `openssl genpkey -algorithm ML-DSA-44`, signs the WebAuthn message with `openssl pkeyutl -rawin` (deterministic), and builds the prepared key by importing `prepare/prepare.py`. Its output is deterministic.
