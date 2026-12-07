@@ -11,14 +11,15 @@ It is the [Safe passkey module](https://github.com/safe-global/safe-modules/tree
 ```
 Safe / ERC-4337 account
   └─ WebAuthnSigner.isValidSignature(challenge, signature)  (one contract per passkey)
+       ├─ check the RP ID hash and the origin
        └─ WebAuthn.verifySignature
-            ├─ rebuild clientDataJSON with `challenge`, check the UV flag
+            ├─ rebuild clientDataJSON with `challenge`, check the authenticator flags
             └─ MLDSA44Verifier.verify(publicKey, authenticatorData || sha256(clientDataJSON), signature)
                  ├─ reads the prepared public key from the `publicKey` data contract
                  └─ calls the Keccak-f[1600] helper contract for SHAKE-256
 ```
 
-- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton`, `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory`. There is deliberately no proxy or factory: each passkey gets its own contract.
+- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton`, `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory`. There is deliberately no proxy or factory: each passkey gets its own contract. The signer also checks the relying party, as described [below](#relying-party-checks).
 - **`src/libraries/WebAuthn.sol`**: the upstream library with as few changes as possible. The signature's `r` and `s` became a single `bytes signature`. The signing message `authenticatorData || sha256(clientDataJSON)` is now passed to the verifier as is, where upstream hashed it again for ECDSA, because ML-DSA signs the raw message.
 - **`src/libraries/MLDSA.sol`**: a small wrapper that takes the place of upstream's `P256.sol`. If the verifier reverts, the signature is treated as invalid.
 - **`src/mldsa/`**: the Fireblocks verifier, unchanged. One `MLDSA44Verifier` and its Keccak helper (`helpers/f1600_170.hex`) are deployed once per chain and shared by every signer.
@@ -27,9 +28,19 @@ Safe / ERC-4337 account
 
 The `signature` passed to `isValidSignature` is `abi.encode(bytes authenticatorData, string clientDataFields, bytes signature)`:
 
-- `authenticatorData`: taken from the WebAuthn assertion. The user verification (UV) flag must be set.
+- `authenticatorData`: taken from the WebAuthn assertion.
 - `clientDataFields`: the part of `clientDataJSON` after the `"challenge":"…",` field, without the closing `}`. For example: `"origin":"https://safe.global","crossOrigin":false`.
 - `signature`: the 2,420-byte ML-DSA-44 signature from the assertion.
+
+### Relying party checks
+
+Each `WebAuthnSigner` is configured at deployment with the following, which it checks as the [WebAuthn assertion verification](https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion) steps require:
+
+- **RP ID** (for example `safe.global`): the first 32 bytes of `authenticatorData` must equal `SHA-256(rpId)`.
+- **Origin** (for example `https://safe.global`): `clientDataFields` must start with exactly `"origin":"https://safe.global"`. Browsers always serialize the origin right after the challenge, so this is the prefix check that the spec's [limited verification algorithm](https://www.w3.org/TR/webauthn-3/#clientdatajson-verification) describes. Pass `*` to accept any origin. Browsers still only let origins that belong to the RP ID use the credential.
+- **Authenticator flags**: the flags that must be set in `authenticatorData`, for example `0x05` for user presence (UP) and user verification (UV). Upstream only requires UV.
+
+`crossOrigin`, `topOrigin`, the signature counter and extensions are not checked.
 
 As upstream does, the contract rejects encodings longer than the standard ABI encoding, so a valid signature can't be padded to raise gas costs.
 
@@ -38,7 +49,7 @@ As upstream does, the contract rejects encodings longer than the standard ABI en
 | | Gas |
 |---|---:|
 | `isValidSignature` (valid signature) | ~1.24M |
-| Deploying a `WebAuthnSigner` (execution only; the 20.5 KB of calldata costs extra) | ~4.66M |
+| Deploying a `WebAuthnSigner` (execution only; the 20.5 KB of calldata costs extra) | ~4.75M |
 
 ## `prepare.py` and the prepared public key
 
@@ -95,8 +106,9 @@ python3 test/fixtures/generate.py > test/fixtures/webauthn.json
 # Once per chain: the Keccak helper and the shared ML-DSA-44 verifier.
 forge script script/Deploy.s.sol:DeployVerifier --rpc-url "$RPC_URL" --broadcast
 
-# Once per passkey.
+# Once per passkey. ORIGIN=* accepts any origin; AUTHENTICATOR_FLAGS defaults to 0x05 (UP and UV).
 VERIFIER=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
+RP_ID=safe.global ORIGIN=https://safe.global \
     forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast
 ```
 

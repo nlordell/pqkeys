@@ -16,8 +16,14 @@ Post-Quantum Passkeys: an ERC-1271 WebAuthn signer for passkeys that sign with *
 
 ## Architecture
 
-- `WebAuthnSigner` (ERC-1271, one per passkey) has two immutables: the shared `IMLDSAVerifier` and the address of a data contract holding the **prepared public key**. The constructor deploys the 20,545-byte `prepare.py` output as raw contract code, using the same 14-byte init stub as upstream's `DeployBase.deployDataContract`.
-- `WebAuthn.verifySignature` decodes `abi.encode(bytes authenticatorData, string clientDataFields, bytes signature)`, rebuilds `clientDataJSON` with the ERC-1271 hash as the challenge, checks the UV flag, and passes `authenticatorData || sha256(clientDataJSON)` **unhashed** to `MLDSA.verifySignature`. The verifier is pure ML-DSA with an empty context string.
+- `WebAuthnSigner` (ERC-1271, one per passkey) keeps all of its configuration in immutables, never in storage (ERC-4337 restricts storage access during validation):
+  - the shared `IMLDSAVerifier`;
+  - the address of a data contract holding the **prepared public key**. The constructor deploys the 20,545-byte `prepare.py` output as raw contract code, using the same 14-byte init stub as upstream's `DeployBase.deployDataContract`;
+  - `_RP_ID_HASH = sha256(rpId)`, compared with `authenticatorData[:32]`;
+  - `_ORIGIN_HASH` and `_ORIGIN_LENGTH`: the keccak-256 hash and length of `"origin":"<origin>"`, which must be a prefix of `clientDataFields`. A constructor origin of `"*"` sets both to 0, which means any origin is accepted;
+  - `_AUTHENTICATOR_FLAGS`: the flags that must be set (a constructor argument; upstream hardcodes UV).
+- `_verifySignature` calls `WebAuthn.castSignature`, then the RP ID and origin checks, then the struct overload of `WebAuthn.verifySignature`. The relying-party checks live in the signer so that `WebAuthn.sol` stays close to upstream.
+- `WebAuthn.verifySignature` decodes `abi.encode(bytes authenticatorData, string clientDataFields, bytes signature)`, rebuilds `clientDataJSON` with the ERC-1271 hash as the challenge, checks the authenticator flags, and passes `authenticatorData || sha256(clientDataJSON)` **unhashed** to `MLDSA.verifySignature`. The verifier is pure ML-DSA with an empty context string.
 - `MLDSA.verifySignature` (replacing upstream's `P256.sol`) does a `staticcall` to `MLDSA44Verifier.verify(pkBlob, message, sig)` and treats a revert as invalid.
 - `MLDSA44Verifier` is shared, one per chain. Its constructor takes the address of the Keccak-f[1600] helper, which is raw runtime code deployed from `helpers/f1600_170.hex`. The verifier pins the helper by code hash, so the helper's bytes must never change. `deployMLDSA44Verifier` in `script/Deploy.s.sol` deploys both, and the tests use it.
 - The verifier cannot check on-chain that a prepared key was derived from a genuine, non-degenerate public key; see upstream `docs/SAFETY.md` §3. `WebAuthnSigner` checks only the size and the leading `0x00` byte.

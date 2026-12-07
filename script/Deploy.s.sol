@@ -4,6 +4,7 @@ pragma solidity ^0.8.20;
 import {Script, console2} from "forge-std/Script.sol";
 import {MLDSA44Verifier} from "../src/mldsa/MLDSA44Verifier.sol";
 import {IMLDSAVerifier} from "../src/mldsa/IMLDSAVerifier.sol";
+import {WebAuthn} from "../src/libraries/WebAuthn.sol";
 import {WebAuthnSigner} from "../src/WebAuthnSigner.sol";
 
 /**
@@ -43,14 +44,24 @@ contract DeployVerifier is Script {
  * @notice Deploys a WebAuthn signer for one credential.
  *
  *     VERIFIER=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
+ *     RP_ID=example.com ORIGIN=https://example.com \
  *         forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast
+ *
+ * Set `ORIGIN=*` to accept any origin. `AUTHENTICATOR_FLAGS` defaults to `0x05`: user presence
+ * and user verification.
  */
 contract DeploySigner is Script {
     function run() external returns (WebAuthnSigner signer) {
         IMLDSAVerifier verifier = IMLDSAVerifier(vm.envAddress("VERIFIER"));
         bytes memory preparedPublicKey = vm.envBytes("PREPARED_PUBLIC_KEY");
+        string memory rpId = vm.envString("RP_ID");
+        string memory origin = vm.envString("ORIGIN");
+        uint256 authenticatorFlags = vm.envOr("AUTHENTICATOR_FLAGS", uint256(0x05));
+        require(authenticatorFlags <= 0xff, "AUTHENTICATOR_FLAGS must fit in one byte");
+        // forge-lint: disable-next-line(unsafe-typecast)
+        WebAuthn.AuthenticatorFlags flags = WebAuthn.AuthenticatorFlags.wrap(bytes1(uint8(authenticatorFlags)));
         vm.startBroadcast();
-        signer = new WebAuthnSigner(verifier, preparedPublicKey);
+        signer = new WebAuthnSigner(verifier, preparedPublicKey, rpId, origin, flags);
         vm.stopBroadcast();
         console2.log("WebAuthnSigner", address(signer));
     }

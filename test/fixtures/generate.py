@@ -24,7 +24,8 @@ import prepare  # noqa: E402
 SEED = bytes(range(32))
 CHALLENGE = hashlib.sha256(b"pqkeys").digest()
 RP_ID = "safe.global"
-CLIENT_DATA_FIELDS = '"origin":"https://safe.global","crossOrigin":false'
+ORIGIN = "https://safe.global"
+CLIENT_DATA_FIELDS = f'"origin":"{ORIGIN}","crossOrigin":false'
 # User present (0x01) and user verified (0x04).
 FLAGS = 0x05
 SIGN_COUNT = 0
@@ -64,6 +65,8 @@ def main():
         {
             "publicKey": "0x" + public_key.hex(),
             "preparedPublicKey": "0x" + prepare.build(public_key).hex(),
+            "rpId": RP_ID,
+            "origin": ORIGIN,
             "challenge": "0x" + CHALLENGE.hex(),
             "authenticatorData": "0x" + authenticator_data.hex(),
             "clientDataFields": CLIENT_DATA_FIELDS,

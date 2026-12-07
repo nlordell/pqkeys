@@ -5,13 +5,20 @@ import {Test, console2} from "forge-std/Test.sol";
 import {deployMLDSA44Verifier} from "../script/Deploy.s.sol";
 import {IMLDSAVerifier} from "../src/mldsa/IMLDSAVerifier.sol";
 import {ERC1271} from "../src/libraries/ERC1271.sol";
+import {WebAuthn} from "../src/libraries/WebAuthn.sol";
 import {WebAuthnSigner} from "../src/WebAuthnSigner.sol";
 
 contract WebAuthnSignerTest is Test {
+    WebAuthn.AuthenticatorFlags constant UP = WebAuthn.AuthenticatorFlags.wrap(0x01);
+    WebAuthn.AuthenticatorFlags constant UP_UV = WebAuthn.AuthenticatorFlags.wrap(0x05);
+    WebAuthn.AuthenticatorFlags constant UP_UV_BE = WebAuthn.AuthenticatorFlags.wrap(0x0d);
+
     IMLDSAVerifier verifier;
     WebAuthnSigner signer;
 
     bytes preparedPublicKey;
+    string rpId;
+    string origin;
     bytes32 challenge;
     bytes authenticatorData;
     string clientDataFields;
@@ -22,12 +29,21 @@ contract WebAuthnSignerTest is Test {
 
         string memory fixture = vm.readFile("test/fixtures/webauthn.json");
         preparedPublicKey = vm.parseJsonBytes(fixture, ".preparedPublicKey");
+        rpId = vm.parseJsonString(fixture, ".rpId");
+        origin = vm.parseJsonString(fixture, ".origin");
         challenge = vm.parseJsonBytes32(fixture, ".challenge");
         authenticatorData = vm.parseJsonBytes(fixture, ".authenticatorData");
         clientDataFields = vm.parseJsonString(fixture, ".clientDataFields");
         signature = vm.parseJsonBytes(fixture, ".signature");
 
-        signer = new WebAuthnSigner(verifier, preparedPublicKey);
+        signer = _deploy(preparedPublicKey, rpId, origin, UP_UV);
+    }
+
+    function _deploy(bytes memory key, string memory rp, string memory o, WebAuthn.AuthenticatorFlags flags)
+        internal
+        returns (WebAuthnSigner)
+    {
+        return new WebAuthnSigner(verifier, key, rp, o, flags);
     }
 
     function _encode(bytes memory authData, string memory fields, bytes memory sig) internal pure returns (bytes memory) {
@@ -39,9 +55,54 @@ contract WebAuthnSignerTest is Test {
     }
 
     function test_Configuration() public view {
-        (IMLDSAVerifier v, address publicKey) = signer.getConfiguration();
+        (IMLDSAVerifier v, address publicKey, bytes32 rpIdHash, bytes32 originHash, WebAuthn.AuthenticatorFlags flags) =
+            signer.getConfiguration();
         assertEq(address(v), address(verifier));
         assertEq(publicKey.code, preparedPublicKey);
+        assertEq(rpIdHash, sha256(bytes(rpId)));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        assertEq(rpIdHash, bytes32(authenticatorData), "fixture RP ID hash");
+        assertEq(originHash, keccak256(abi.encodePacked('"origin":"', origin, '"')));
+        assertEq(WebAuthn.AuthenticatorFlags.unwrap(flags), WebAuthn.AuthenticatorFlags.unwrap(UP_UV));
+    }
+
+    function test_WrongRpId() public {
+        WebAuthnSigner other = _deploy(preparedPublicKey, "evil.example", origin, UP_UV);
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), bytes4(0));
+    }
+
+    function test_WrongOrigin() public {
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, "https://app.safe.global", UP_UV);
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), bytes4(0));
+    }
+
+    function test_OriginMustMatchExactly() public {
+        // The expected origin is a prefix of the signed origin, but the closing quote is part of the
+        // compared field.
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, "https://safe.globa", UP_UV);
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), bytes4(0));
+    }
+
+    function test_ShortClientDataFields() public view {
+        assertFalse(_isValid(challenge, _encode(authenticatorData, '"origin":"', signature)));
+    }
+
+    function test_AnyOrigin() public {
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, "*", UP_UV);
+        (,,, bytes32 originHash,) = other.getConfiguration();
+        assertEq(originHash, bytes32(0));
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), ERC1271.MAGIC_VALUE);
+    }
+
+    function test_UserPresenceOnly() public {
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, origin, UP);
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), ERC1271.MAGIC_VALUE);
+    }
+
+    function test_RejectsMissingRequiredFlag() public {
+        // The fixture's authenticator data has UP and UV set, but not BE (backup eligible).
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, origin, UP_UV_BE);
+        assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), bytes4(0));
     }
 
     function test_ValidSignature() public view {
@@ -98,12 +159,12 @@ contract WebAuthnSignerTest is Test {
 
     function test_RejectsMalformedPreparedPublicKey() public {
         vm.expectRevert(WebAuthnSigner.InvalidPublicKey.selector);
-        new WebAuthnSigner(verifier, new bytes(1312));
+        _deploy(new bytes(1312), rpId, origin, UP_UV);
 
         bytes memory key = preparedPublicKey;
         key[0] = 0xef;
         vm.expectRevert(WebAuthnSigner.InvalidPublicKey.selector);
-        new WebAuthnSigner(verifier, key);
+        _deploy(key, rpId, origin, UP_UV);
     }
 
     function test_OtherSignerRejects() public {
@@ -111,15 +172,17 @@ contract WebAuthnSignerTest is Test {
         // must not accept the signature.
         bytes memory key = preparedPublicKey;
         key[100] ^= 0x01;
-        WebAuthnSigner other = new WebAuthnSigner(verifier, key);
+        WebAuthnSigner other = _deploy(key, rpId, origin, UP_UV);
         bytes memory encoded = _encode(authenticatorData, clientDataFields, signature);
         assertEq(other.isValidSignature(challenge, encoded), bytes4(0));
     }
 
     function test_DeploymentGas() public {
         bytes memory key = preparedPublicKey;
+        string memory rp = rpId;
+        string memory o = origin;
         uint256 gas = gasleft();
-        new WebAuthnSigner(verifier, key);
+        new WebAuthnSigner(verifier, key, rp, o, UP_UV);
         gas -= gasleft();
         console2.log("WebAuthnSigner deployment gas (excl. calldata)", gas);
     }
