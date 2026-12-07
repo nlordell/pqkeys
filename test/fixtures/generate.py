@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-only
 """
 Generate the WebAuthn ML-DSA-44 test fixture (test/fixtures/webauthn.json).
 

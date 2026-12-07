@@ -109,3 +109,9 @@ The contracts are compiled with `evm_version = "osaka"`, matching upstream. Chec
 | `src/base/`, `src/libraries/ERC1271.sol`, `src/libraries/WebAuthn.sol` (modified) | [safe-global/safe-modules](https://github.com/safe-global/safe-modules) `modules/passkey/contracts` | `a4f34f5` | LGPL-3.0-only |
 | `src/mldsa/`, `helpers/f1600_170.hex`, `prepare/` | [fireblocks-labs/evm-ml-dsa-verifier](https://github.com/fireblocks-labs/evm-ml-dsa-verifier) | `cca262b` | MIT |
 | `lib/forge-std` | [foundry-rs/forge-std](https://github.com/foundry-rs/forge-std) v1.9.6 | | MIT / Apache-2.0 |
+
+## License
+
+This project is licensed under the [GNU Lesser General Public License v3.0 only](LICENSE) (LGPL-3.0-only), the same license as the upstream Safe passkey module. The LGPL is a set of additional permissions on top of the [GNU General Public License v3.0](COPYING), which is included as well.
+
+Vendored code keeps its upstream license, as shown in each file's SPDX header and in the table above. The Fireblocks ML-DSA-44 verifier is under the MIT license ([`src/mldsa/LICENSE`](src/mldsa/LICENSE)), and `forge-std` is under MIT/Apache-2.0 (`lib/forge-std`).
