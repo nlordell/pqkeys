@@ -62,7 +62,11 @@ contract WebAuthnSignerTest is Test {
         assertEq(rpIdHash, sha256(bytes(rpId)));
         // forge-lint: disable-next-line(unsafe-typecast)
         assertEq(rpIdHash, bytes32(authenticatorData), "fixture RP ID hash");
-        assertEq(originHash, keccak256(abi.encodePacked('"origin":"', origin, '"')));
+        bytes memory originField = abi.encodePacked('"origin":"', origin, '"');
+        // forge-lint: disable-next-line(unsafe-typecast)
+        assertEq(bytes30(originHash), bytes30(keccak256(originField)));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        assertEq(uint16(uint256(originHash)), originField.length);
         assertEq(WebAuthn.AuthenticatorFlags.unwrap(flags), WebAuthn.AuthenticatorFlags.unwrap(UP_UV));
     }
 
@@ -92,6 +96,13 @@ contract WebAuthnSignerTest is Test {
         (,,, bytes32 originHash,) = other.getConfiguration();
         assertEq(originHash, bytes32(0));
         assertEq(other.isValidSignature(challenge, _encode(authenticatorData, clientDataFields, signature)), ERC1271.MAGIC_VALUE);
+    }
+
+    function test_RejectsTooLongOrigin() public {
+        // `"origin":"` and the closing quote add 11 bytes, so this is one byte over the limit.
+        string memory longOrigin = string(new bytes(type(uint16).max - 10));
+        vm.expectRevert(WebAuthn.InvalidOrigin.selector);
+        _deploy(preparedPublicKey, rpId, longOrigin, UP_UV);
     }
 
     function test_UserPresenceOnly() public {

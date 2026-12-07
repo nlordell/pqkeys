@@ -67,6 +67,11 @@ library WebAuthn {
     AuthenticatorFlags internal constant USER_VERIFICATION = AuthenticatorFlags.wrap(0x04);
 
     /**
+     * @notice The `"origin":"<origin>"` client data field is longer than 65535 bytes.
+     */
+    error InvalidOrigin();
+
+    /**
      * @notice Casts calldata bytes to a WebAuthn signature data structure.
      * @param signature The calldata bytes of the WebAuthn signature.
      * @return isValid Whether or not the encoded signature bytes is valid.
@@ -279,10 +284,66 @@ library WebAuthn {
     }
 
     /**
+     * @notice Checks that the authenticator data is for the expected relying party.
+     * @dev The authenticator data starts with the SHA-256 hash of the relying party ID that the
+     * credential is scoped to. See <https://www.w3.org/TR/webauthn-3/#sctn-authenticator-data>.
+     * @param authenticatorData The authenticator data.
+     * @param rpIdHash The SHA-256 hash of the expected relying party ID, for example
+     * `sha256("example.com")`.
+     * @return success Whether the authenticator data is for the expected relying party.
+     */
+    function checkRpIdHash(bytes calldata authenticatorData, bytes32 rpIdHash) internal pure returns (bool success) {
+        success = bytes32(authenticatorData[:32]) == rpIdHash;
+    }
+
+    /**
+     * @notice Computes the origin hash to pass to {checkOrigin} and {verifySignature}.
+     * @dev Browsers serialize the client data JSON with the `origin` field right after the
+     * `challenge` field, so the client data fields of an assertion from the expected origin start
+     * with exactly `"origin":"<origin>"`. See
+     * <https://www.w3.org/TR/webauthn-3/#clientdatajson-verification>.
+     *
+     * The origin hash packs the length of that field into a single word together with its hash:
+     * the first 30 bytes of the keccak-256 hash of `"origin":"<origin>"`, followed by its length as
+     * a `uint16`. This keeps 240 bits of the hash. The special origin `*` accepts any origin, and
+     * is represented by a zero origin hash.
+     * @param origin The expected origin, for example `https://example.com`, or `*` for any origin.
+     * @return originHash The origin hash, or 0 for any origin.
+     */
+    function hashOrigin(string memory origin) internal pure returns (bytes32 originHash) {
+        if (keccak256(bytes(origin)) != keccak256("*")) {
+            bytes memory originField = abi.encodePacked('"origin":"', origin, '"');
+            if (originField.length > type(uint16).max) {
+                revert InvalidOrigin();
+            }
+            originHash = _encodeOriginHash(keccak256(originField), originField.length);
+        }
+    }
+
+    /**
+     * @notice Checks that the client data is from the expected origin.
+     * @param clientDataFields The client data fields.
+     * @param originHash The expected origin hash, as computed by {hashOrigin}, or 0 to accept any
+     * origin.
+     * @return success Whether the client data is from the expected origin.
+     */
+    function checkOrigin(string calldata clientDataFields, bytes32 originHash) internal pure returns (bool success) {
+        if (originHash == bytes32(0)) {
+            return true;
+        }
+        uint256 originLength = uint16(uint256(originHash));
+        bytes calldata fields = bytes(clientDataFields);
+        success = fields.length >= originLength && _encodeOriginHash(keccak256(fields[:originLength]), originLength) == originHash;
+    }
+
+    /**
      * @notice Verifies a WebAuthn signature.
      * @param challenge The WebAuthn challenge used in the credential assertion.
      * @param signature The encoded WebAuthn signature bytes.
      * @param authenticatorFlags The authenticator data flags that must be set.
+     * @param rpIdHash The SHA-256 hash of the expected relying party ID.
+     * @param originHash The expected origin hash, as computed by {hashOrigin}, or 0 to accept any
+     * origin.
      * @param verifier The ML-DSA-44 verifier to use.
      * @param publicKey The address of the credential's prepared public key data contract.
      * @return success Whether the signature is valid.
@@ -291,13 +352,23 @@ library WebAuthn {
         bytes32 challenge,
         bytes calldata signature,
         AuthenticatorFlags authenticatorFlags,
+        bytes32 rpIdHash,
+        bytes32 originHash,
         IMLDSAVerifier verifier,
         address publicKey
     ) internal view returns (bool success) {
         Signature calldata signatureStruct;
         (success, signatureStruct) = castSignature(signature);
         if (success) {
-            success = verifySignature(challenge, signatureStruct, authenticatorFlags, verifier, publicKey);
+            success = verifySignature(
+                challenge,
+                signatureStruct,
+                authenticatorFlags,
+                rpIdHash,
+                originHash,
+                verifier,
+                publicKey
+            );
         }
     }
 
@@ -306,6 +377,9 @@ library WebAuthn {
      * @param challenge The WebAuthn challenge used in the credential assertion.
      * @param signature The WebAuthn signature data.
      * @param authenticatorFlags The authenticator data flags that must be set.
+     * @param rpIdHash The SHA-256 hash of the expected relying party ID.
+     * @param originHash The expected origin hash, as computed by {hashOrigin}, or 0 to accept any
+     * origin.
      * @param verifier The ML-DSA-44 verifier to use.
      * @param publicKey The address of the credential's prepared public key data contract.
      * @return success Whether the signature is valid.
@@ -314,6 +388,8 @@ library WebAuthn {
         bytes32 challenge,
         Signature calldata signature,
         AuthenticatorFlags authenticatorFlags,
+        bytes32 rpIdHash,
+        bytes32 originHash,
         IMLDSAVerifier verifier,
         address publicKey
     ) internal view returns (bool success) {
@@ -322,9 +398,24 @@ library WebAuthn {
         // However, ordering things this way helps the Solidity compiler generate meaningfully more
         // optimal code for the "happy path" when Yul optimizations are turned on.
         bytes memory message = encodeSigningMessage(challenge, signature.authenticatorData, signature.clientDataFields);
-        if (checkAuthenticatorFlags(signature.authenticatorData, authenticatorFlags)) {
+        if (
+            checkAuthenticatorFlags(signature.authenticatorData, authenticatorFlags) &&
+            checkRpIdHash(signature.authenticatorData, rpIdHash) &&
+            checkOrigin(signature.clientDataFields, originHash)
+        ) {
             success = verifier.verifySignature(publicKey, message, signature.signature);
         }
+    }
+
+    /**
+     * @notice Encodes an origin hash: the first 30 bytes of `hash` followed by `length` as a
+     * `uint16`. See {hashOrigin}.
+     * @param hash The keccak-256 hash of the `"origin":"<origin>"` client data field.
+     * @param length The length of the `"origin":"<origin>"` client data field.
+     * @return originHash The origin hash.
+     */
+    function _encodeOriginHash(bytes32 hash, uint256 length) private pure returns (bytes32 originHash) {
+        originHash = bytes32((uint256(hash) & ~uint256(0xffff)) | length);
     }
 
     /**

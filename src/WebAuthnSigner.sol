@@ -46,16 +46,10 @@ contract WebAuthnSigner is SignatureValidator {
     bytes32 internal immutable _RP_ID_HASH;
 
     /**
-     * @notice The keccak-256 hash of the expected `"origin":"<origin>"` client data field, or 0 if
-     * any origin is accepted.
+     * @notice The expected origin hash, as computed by {WebAuthn.hashOrigin}, or 0 if any origin is
+     * accepted.
      */
     bytes32 internal immutable _ORIGIN_HASH;
-
-    /**
-     * @notice The length of the expected `"origin":"<origin>"` client data field, or 0 if any origin
-     * is accepted.
-     */
-    uint256 internal immutable _ORIGIN_LENGTH;
 
     /**
      * @notice The authenticator flags that must be set.
@@ -115,14 +109,7 @@ contract WebAuthnSigner is SignatureValidator {
         _VERIFIER = verifier;
         _PUBLIC_KEY = publicKey;
         _RP_ID_HASH = sha256(bytes(rpId));
-        if (keccak256(bytes(origin)) != keccak256("*")) {
-            // Browsers serialize the client data JSON with the origin field right after the
-            // challenge, so the client data fields must start with exactly this string. See
-            // <https://www.w3.org/TR/webauthn-3/#clientdatajson-verification>.
-            bytes memory originField = abi.encodePacked('"origin":"', origin, '"');
-            _ORIGIN_HASH = keccak256(originField);
-            _ORIGIN_LENGTH = originField.length;
-        }
+        _ORIGIN_HASH = WebAuthn.hashOrigin(origin);
         _AUTHENTICATOR_FLAGS = authenticatorFlags;
     }
 
@@ -130,26 +117,7 @@ contract WebAuthnSigner is SignatureValidator {
      * @inheritdoc SignatureValidator
      */
     function _verifySignature(bytes32 message, bytes calldata signature) internal view virtual override returns (bool success) {
-        WebAuthn.Signature calldata signatureStruct;
-        (success, signatureStruct) = WebAuthn.castSignature(signature);
-        if (success) {
-            success = _checkRelyingParty(signatureStruct)
-                && WebAuthn.verifySignature(message, signatureStruct, _AUTHENTICATOR_FLAGS, _VERIFIER, _PUBLIC_KEY);
-        }
-    }
-
-    /**
-     * @notice Checks that the WebAuthn assertion is for the expected relying party ID and origin.
-     * @param signature The WebAuthn signature data.
-     * @return success Whether the RP ID hash and the origin match.
-     */
-    function _checkRelyingParty(WebAuthn.Signature calldata signature) internal view returns (bool success) {
-        success = bytes32(signature.authenticatorData[:32]) == _RP_ID_HASH;
-        uint256 originLength = _ORIGIN_LENGTH;
-        if (success && originLength != 0) {
-            bytes calldata clientDataFields = bytes(signature.clientDataFields);
-            success = clientDataFields.length >= originLength && keccak256(clientDataFields[:originLength]) == _ORIGIN_HASH;
-        }
+        success = WebAuthn.verifySignature(message, signature, _AUTHENTICATOR_FLAGS, _RP_ID_HASH, _ORIGIN_HASH, _VERIFIER, _PUBLIC_KEY);
     }
 
     /**
@@ -157,8 +125,8 @@ contract WebAuthnSigner is SignatureValidator {
      * @return verifier The ML-DSA-44 verifier.
      * @return publicKey The address of the prepared public key data contract.
      * @return rpIdHash The SHA-256 hash of the relying party ID.
-     * @return originHash The keccak-256 hash of the expected `"origin":"<origin>"` client data
-     * field, or 0 if any origin is accepted.
+     * @return originHash The expected origin hash, as computed by {WebAuthn.hashOrigin}, or 0 if
+     * any origin is accepted.
      * @return authenticatorFlags The authenticator flags that must be set.
      */
     function getConfiguration()
