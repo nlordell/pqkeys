@@ -44,6 +44,7 @@ contract DeployVerifier is Script {
  * @notice Deploys a WebAuthn signer for one credential.
  *
  *     VERIFIER=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
+ *     CREDENTIAL_ID_HASH=$(cast keccak 0x<raw credential ID>) \
  *     RP_ID=example.com ORIGIN=https://example.com \
  *         forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast
  *
@@ -54,6 +55,7 @@ contract DeploySigner is Script {
     function run() external returns (WebAuthnSigner signer) {
         IMLDSAVerifier verifier = IMLDSAVerifier(vm.envAddress("VERIFIER"));
         bytes memory preparedPublicKey = vm.envBytes("PREPARED_PUBLIC_KEY");
+        bytes32 credentialIdHash = vm.envBytes32("CREDENTIAL_ID_HASH");
         string memory rpId = vm.envString("RP_ID");
         string memory origin = vm.envString("ORIGIN");
         uint256 authenticatorFlags = vm.envOr("AUTHENTICATOR_FLAGS", uint256(0x05));
@@ -61,7 +63,7 @@ contract DeploySigner is Script {
         // forge-lint: disable-next-line(unsafe-typecast)
         WebAuthn.AuthenticatorFlags flags = WebAuthn.AuthenticatorFlags.wrap(bytes1(uint8(authenticatorFlags)));
         vm.startBroadcast();
-        signer = new WebAuthnSigner(verifier, preparedPublicKey, rpId, origin, flags);
+        signer = new WebAuthnSigner(verifier, preparedPublicKey, credentialIdHash, rpId, origin, flags);
         vm.stopBroadcast();
         console2.log("WebAuthnSigner", address(signer));
     }

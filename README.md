@@ -19,7 +19,7 @@ Safe / ERC-4337 account
                  └─ calls the Keccak-f[1600] helper contract for SHAKE-256
 ```
 
-- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton`, `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory`. There is deliberately no proxy or factory: each passkey gets its own contract.
+- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton`, `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory`. There is deliberately no proxy or factory: each passkey gets its own contract. On creation it emits `Created(bytes32 indexed credentialIdHash)`, where `credentialIdHash` is the keccak-256 hash of the raw credential ID, so the signer for a credential can be found from its logs. The credential ID hash comes with **no guarantee of correctness**: the contract doesn't check it against the public key, and it only helps locate a credential's signer. Anyone can deploy signers that emit the same credential ID hash, for example to clutter your lookups. So treat every signer found this way as a candidate: check its configuration, in particular that its prepared public key matches the credential's public key, and ignore the ones that don't.
 - **`src/libraries/WebAuthn.sol`**: the upstream library with as few changes as possible. The signature's `r` and `s` became a single `bytes signature`. The signing message `authenticatorData || sha256(clientDataJSON)` is now passed to the verifier as is, where upstream hashed it again for ECDSA, because ML-DSA signs the raw message. The library also checks the RP ID and the origin, as described [below](#relying-party-checks), so other contracts can reuse those checks.
 - **`src/libraries/MLDSA.sol`**: a small wrapper that takes the place of upstream's `P256.sol`. If the verifier reverts, the signature is treated as invalid.
 - **`src/mldsa/`**: the Fireblocks verifier, unchanged. One `MLDSA44Verifier` and its Keccak helper (`helpers/f1600_170.hex`) are deployed once per chain and shared by every signer.
@@ -108,6 +108,7 @@ forge script script/Deploy.s.sol:DeployVerifier --rpc-url "$RPC_URL" --broadcast
 
 # Once per passkey. ORIGIN=* accepts any origin; AUTHENTICATOR_FLAGS defaults to 0x05 (UP and UV).
 VERIFIER=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
+CREDENTIAL_ID_HASH=$(cast keccak 0x<raw credential ID>) \
 RP_ID=safe.global ORIGIN=https://safe.global \
     forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast
 ```

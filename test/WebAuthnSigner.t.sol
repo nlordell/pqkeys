@@ -12,6 +12,9 @@ contract WebAuthnSignerTest is Test {
     WebAuthn.AuthenticatorFlags constant UP = WebAuthn.AuthenticatorFlags.wrap(0x01);
     WebAuthn.AuthenticatorFlags constant UP_UV = WebAuthn.AuthenticatorFlags.wrap(0x05);
     WebAuthn.AuthenticatorFlags constant UP_UV_BE = WebAuthn.AuthenticatorFlags.wrap(0x0d);
+    bytes32 constant CREDENTIAL_ID_HASH = keccak256("credential ID");
+
+    event Created(bytes32 indexed credentialIdHash);
 
     IMLDSAVerifier verifier;
     WebAuthnSigner signer;
@@ -43,7 +46,7 @@ contract WebAuthnSignerTest is Test {
         internal
         returns (WebAuthnSigner)
     {
-        return new WebAuthnSigner(verifier, key, rp, o, flags);
+        return new WebAuthnSigner(verifier, key, CREDENTIAL_ID_HASH, rp, o, flags);
     }
 
     function _encode(bytes memory authData, string memory fields, bytes memory sig) internal pure returns (bytes memory) {
@@ -188,12 +191,20 @@ contract WebAuthnSignerTest is Test {
         assertEq(other.isValidSignature(challenge, encoded), bytes4(0));
     }
 
+    function test_EmitsCreated() public {
+        address expected = vm.computeCreateAddress(address(this), vm.getNonce(address(this)));
+        vm.expectEmit(true, true, true, true, expected);
+        emit Created(CREDENTIAL_ID_HASH);
+        WebAuthnSigner other = _deploy(preparedPublicKey, rpId, origin, UP_UV);
+        assertEq(address(other), expected);
+    }
+
     function test_DeploymentGas() public {
         bytes memory key = preparedPublicKey;
         string memory rp = rpId;
         string memory o = origin;
         uint256 gas = gasleft();
-        new WebAuthnSigner(verifier, key, rp, o, UP_UV);
+        new WebAuthnSigner(verifier, key, CREDENTIAL_ID_HASH, rp, o, UP_UV);
         gas -= gasleft();
         console2.log("WebAuthnSigner deployment gas (excl. calldata)", gas);
     }
