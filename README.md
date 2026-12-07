@@ -6,6 +6,20 @@ It is the [Safe passkey module](https://github.com/safe-global/safe-modules/tree
 
 > **This is research code and it has not been audited.** The vendored ML-DSA-44 verifier has not been audited either.
 
+## Deployments
+
+The canonical contracts are deployed with `CREATE2` through the standard deterministic deployment proxy ([`0x4e59b448…956C`](https://github.com/Arachnid/deterministic-deployment-proxy)), with the salt `0x5afe`. Their addresses depend only on their bytecode, so the same addresses can be reproduced on any chain that has the proxy, by anyone, with `script/Deploy.s.sol:DeployFactory` (see [Deployment](#deployment)).
+
+| Contract | Address | Sepolia |
+|---|---|---|
+| Keccak-f[1600] helper | `0x7951DBD4063205e57da495ef47FC26cA72FC9101` | [Etherscan](https://sepolia.etherscan.io/address/0x7951DBD4063205e57da495ef47FC26cA72FC9101#code) |
+| `MLDSA44Verifier` | `0x5346ccc0711D8cf30516A6708a4135E565eb1C57` | [Etherscan](https://sepolia.etherscan.io/address/0x5346ccc0711D8cf30516A6708a4135E565eb1C57#code), [Sourcify](https://repo.sourcify.dev/11155111/0x5346ccc0711D8cf30516A6708a4135E565eb1C57) |
+| `WebAuthnSignerFactory` | `0x3F63A14E774e8130113f4aB72D6742D799dbfE64` | [Etherscan](https://sepolia.etherscan.io/address/0x3F63A14E774e8130113f4aB72D6742D799dbfE64#code), [Sourcify](https://repo.sourcify.dev/11155111/0x3F63A14E774e8130113f4aB72D6742D799dbfE64) |
+
+The verifier and the factory are source-verified on Etherscan and Sourcify. The Keccak helper is raw bytecode with no Solidity source, so it can't be source-verified. Its code is exactly `helpers/f1600_170.hex`, with code hash `0x4afb4435879cdf8e50474c7aab2bc3a679caed432550ad6dba64f509309a817b`, and the verifier checks that hash on every call.
+
+The addresses change whenever the contracts' bytecode changes, including changes to comments in the Solidity sources, because the compiler metadata is part of the bytecode. They were built from the sources as of commit `c967b41`.
+
 ## How it works
 
 ```
@@ -65,6 +79,8 @@ On creation, the factory emits `Created(address indexed signer, bytes32 indexed 
 | `isValidSignature` (valid signature) | ~1.24M |
 | `WebAuthnSignerFactory.createSigner` (execution only; the 20.5 KB of calldata costs extra) | ~4.80M |
 
+These figures come from `forge test`, whose EVM doesn't implement the Glamsterdam gas schedule. Glamsterdam makes creating contracts much more expensive. On Sepolia, which runs Glamsterdam, creating a signer costs about **36.6M gas** (node estimate), and deploying the canonical contracts used 33.6M (Keccak helper), 37.3M (verifier) and 8.1M (factory) gas.
+
 ## `prepare.py` and the prepared public key
 
 `prepare/prepare.py` does all the work that depends only on the public key ahead of time, off-chain. Each verification then skips that work.
@@ -116,15 +132,18 @@ python3 test/fixtures/generate.py > test/fixtures/webauthn.json
 
 ### Deployment
 
+On chains that run Glamsterdam, such as Sepolia, pass `--skip-simulation`. Forge's own EVM doesn't implement the Glamsterdam gas schedule, so the gas limits from its simulation are far too low; with this flag, the node estimates them instead.
+
 ```bash
 # Once per chain: the Keccak helper, the shared ML-DSA-44 verifier and the signer factory.
-forge script script/Deploy.s.sol:DeployFactory --rpc-url "$RPC_URL" --broadcast
+# Contracts that already exist at their canonical addresses are skipped.
+forge script script/Deploy.s.sol:DeployFactory --rpc-url "$RPC_URL" --broadcast --skip-simulation
 
 # Once per passkey. ORIGIN=* accepts any origin; AUTHENTICATOR_FLAGS defaults to 0x05 (UP and UV).
 FACTORY=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
 CREDENTIAL_ID_HASH=$(cast keccak 0x<raw credential ID>) \
 RP_ID=safe.global ORIGIN=https://safe.global \
-    forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast
+    forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast --skip-simulation
 ```
 
 The contracts are compiled with `evm_version = "osaka"`, matching upstream. Check that the target chain supports it.
