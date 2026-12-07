@@ -9,6 +9,9 @@ It is the [Safe passkey module](https://github.com/safe-global/safe-modules/tree
 ## How it works
 
 ```
+WebAuthnSignerFactory.createSigner(...)  (CREATE2, salt = credential ID hash)
+  └─ WebAuthnSigner  (one contract per passkey and configuration)
+
 Safe / ERC-4337 account
   └─ WebAuthnSigner.isValidSignature(challenge, signature)  (one contract per passkey)
        └─ WebAuthn.verifySignature
@@ -19,7 +22,8 @@ Safe / ERC-4337 account
                  └─ calls the Keccak-f[1600] helper contract for SHAKE-256
 ```
 
-- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton`, `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory`. There is deliberately no proxy or factory: each passkey gets its own contract. On creation it emits `Created(bytes32 indexed credentialIdHash)`, where `credentialIdHash` is the keccak-256 hash of the raw credential ID, so the signer for a credential can be found from its logs. The credential ID hash comes with **no guarantee of correctness**: the contract doesn't check it against the public key, and it only helps locate a credential's signer. Anyone can deploy signers that emit the same credential ID hash, for example to clutter your lookups. So treat every signer found this way as a candidate: check its configuration, in particular that its prepared public key matches the credential's public key, and ignore the ones that don't.
+- **`src/WebAuthnSigner.sol`**: an ERC-1271 signer for one passkey. Its constructor deploys the passkey's prepared public key (see [below](#preparepy-and-the-prepared-public-key)) as a data contract. It replaces upstream's `SafeWebAuthnSignerSingleton` and `SafeWebAuthnSignerProxy`. There is deliberately no proxy: each passkey gets its own full contract.
+- **`src/WebAuthnSignerFactory.sol`**: creates signers with `CREATE2`, using the credential ID hash as the salt, like upstream's `SafeWebAuthnSignerFactory`. A signer's address is therefore uniquely determined by its credential ID hash and its configuration (prepared public key, RP ID, origin and flags), and `getSigner` computes it. All signers from one factory share its verifier. On creation, the factory emits a `Created` event; see [below](#finding-a-signer-by-credential-id).
 - **`src/libraries/WebAuthn.sol`**: the upstream library with as few changes as possible. The signature's `r` and `s` became a single `bytes signature`. The signing message `authenticatorData || sha256(clientDataJSON)` is now passed to the verifier as is, where upstream hashed it again for ECDSA, because ML-DSA signs the raw message. The library also checks the RP ID and the origin, as described [below](#relying-party-checks), so other contracts can reuse those checks.
 - **`src/libraries/MLDSA.sol`**: a small wrapper that takes the place of upstream's `P256.sol`. If the verifier reverts, the signature is treated as invalid.
 - **`src/mldsa/`**: the Fireblocks verifier, unchanged. One `MLDSA44Verifier` and its Keccak helper (`helpers/f1600_170.hex`) are deployed once per chain and shared by every signer.
@@ -44,12 +48,22 @@ The `signature` passed to `isValidSignature` is `abi.encode(bytes authenticatorD
 
 As upstream does, the contract rejects encodings longer than the standard ABI encoding, so a valid signature can't be padded to raise gas costs.
 
+### Finding a signer by credential ID
+
+On creation, the factory emits `Created(address indexed signer, bytes32 indexed credentialIdHash)`, where `credentialIdHash` is the keccak-256 hash of the raw credential ID. Whoever creates a signer chooses its credential ID hash, and nothing checks it against the public key. So anyone can create signers under your credential ID hash with other keys or configurations, for example to clutter your lookups. The checks below reject all of those, and leave exactly one signer for a given credential and configuration:
+
+1. **Get an assertion.** Call `navigator.credentials.get` with a fresh random challenge, and compute `credentialIdHash = keccak256(rawId)`. Never use a challenge that could be a real operation hash, such as a Safe transaction hash, because any assertion is also a valid signature over its challenge.
+2. **List candidates.** Filter the `Created` logs **of the factory's address** by `credentialIdHash`.
+3. **Check each candidate's address.** Read the candidate's prepared public key (the code at `getConfiguration().publicKey`), and require `factory.getSigner(preparedPublicKey, credentialIdHash, rpId, origin, flags)` to equal the candidate's address, using the RP ID, origin and flags you expect. This proves that the candidate is a genuine `WebAuthnSigner` with that configuration and the factory's verifier.
+4. **Check the prepared public key's coefficients.** Split the prepared public key from byte 65 on (after the leading `0x00` and the 64-byte `tr`) into 4-byte chunks. Each chunk, read as a big-endian integer, is one coefficient, and all of them must be below q = 8380417. Each coefficient could also be stored as a congruent, non-canonical value (≥ q). Such a prepared public key is a different blob, so it gets a different signer address, and it may still verify some of your signatures ([`docs/SAFETY.md` §3.1(4)](https://github.com/fireblocks-labs/evm-ml-dsa-verifier/blob/main/docs/SAFETY.md)). Without this check, someone could create a second signer for your key that passes every other check. If you kept the credential's public key from registration, you can instead require that the prepared public key equals `prepare.py`'s output for it.
+5. **Check the signature.** `eth_call` `isValidSignature(challenge, abi.encode(authenticatorData, clientDataFields, signature))` on the candidate, and require `0x1626ba7e`. This proves that its prepared public key belongs to your credential.
+
 ### Gas
 
 | | Gas |
 |---|---:|
 | `isValidSignature` (valid signature) | ~1.24M |
-| Deploying a `WebAuthnSigner` (execution only; the 20.5 KB of calldata costs extra) | ~4.75M |
+| `WebAuthnSignerFactory.createSigner` (execution only; the 20.5 KB of calldata costs extra) | ~4.80M |
 
 ## `prepare.py` and the prepared public key
 
@@ -103,11 +117,11 @@ python3 test/fixtures/generate.py > test/fixtures/webauthn.json
 ### Deployment
 
 ```bash
-# Once per chain: the Keccak helper and the shared ML-DSA-44 verifier.
-forge script script/Deploy.s.sol:DeployVerifier --rpc-url "$RPC_URL" --broadcast
+# Once per chain: the Keccak helper, the shared ML-DSA-44 verifier and the signer factory.
+forge script script/Deploy.s.sol:DeployFactory --rpc-url "$RPC_URL" --broadcast
 
 # Once per passkey. ORIGIN=* accepts any origin; AUTHENTICATOR_FLAGS defaults to 0x05 (UP and UV).
-VERIFIER=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
+FACTORY=0x... PREPARED_PUBLIC_KEY=0x$(python3 prepare/prepare.py < pk.hex) \
 CREDENTIAL_ID_HASH=$(cast keccak 0x<raw credential ID>) \
 RP_ID=safe.global ORIGIN=https://safe.global \
     forge script script/Deploy.s.sol:DeploySigner --rpc-url "$RPC_URL" --broadcast

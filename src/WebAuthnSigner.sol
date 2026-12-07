@@ -18,8 +18,9 @@ import {WebAuthn} from "./libraries/WebAuthn.sol";
  * - the origin in the client data JSON, unless the signer accepts any origin;
  * - the required authenticator flags (user presence and/or user verification).
  *
- * This takes the place of the upstream Safe passkey module's `SafeWebAuthnSignerSingleton`,
- * `SafeWebAuthnSignerProxy` and `SafeWebAuthnSignerFactory` contracts.
+ * This takes the place of the upstream Safe passkey module's `SafeWebAuthnSignerSingleton` and
+ * `SafeWebAuthnSignerProxy` contracts. Signers should be created with {WebAuthnSignerFactory}, so
+ * that their addresses are uniquely determined by their configuration.
  */
 contract WebAuthnSigner is SignatureValidator {
     /**
@@ -62,25 +63,11 @@ contract WebAuthnSigner is SignatureValidator {
     error InvalidPublicKey();
 
     /**
-     * @notice Emitted when a WebAuthn signer is created.
-     * @dev The credential ID hash is supplied by whoever deploys the signer, and there is **no
-     * guarantee that it is correct**: it is not checked against the public key. It only helps to
-     * locate the signer for a credential. Anyone can deploy signers that emit the same credential
-     * ID hash, for example to clutter the results of a lookup. Before using a signer found this
-     * way, check its configuration, in particular that its prepared public key matches the
-     * credential's public key, and ignore signers that don't match.
-     * @param credentialIdHash The keccak-256 hash of the raw WebAuthn credential ID.
-     */
-    event Created(bytes32 indexed credentialIdHash);
-
-    /**
      * @notice Creates a new WebAuthn signer.
      * @dev The prepared public key **must** be the output of `prepare/prepare.py` on the
      * credential's 1312-byte ML-DSA-44 public key. This cannot be checked on-chain, see the README.
      * @param verifier The ML-DSA-44 verifier.
      * @param preparedPublicKey The prepared ML-DSA-44 public key of the WebAuthn credential.
-     * @param credentialIdHash The keccak-256 hash of the raw WebAuthn credential ID. It is only
-     * emitted in the {Created} event to help locate the signer, and is not checked; see {Created}.
      * @param rpId The relying party ID of the WebAuthn credential, for example `example.com`.
      * @param origin The origin that signatures must come from, for example `https://example.com`,
      * or `*` to accept any origin.
@@ -90,7 +77,6 @@ contract WebAuthnSigner is SignatureValidator {
     constructor(
         IMLDSAVerifier verifier,
         bytes memory preparedPublicKey,
-        bytes32 credentialIdHash,
         string memory rpId,
         string memory origin,
         WebAuthn.AuthenticatorFlags authenticatorFlags
@@ -126,8 +112,6 @@ contract WebAuthnSigner is SignatureValidator {
         _RP_ID_HASH = sha256(bytes(rpId));
         _ORIGIN_HASH = WebAuthn.hashOrigin(origin);
         _AUTHENTICATOR_FLAGS = authenticatorFlags;
-
-        emit Created(credentialIdHash);
     }
 
     /**
